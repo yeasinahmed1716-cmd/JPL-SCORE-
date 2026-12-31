@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>JPL Live Hub — Fixtures, Scorecard, Profiles & NRR Table</title>
+  <title>JPL Live Hub — Cricbuzz Rules Scorecard</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <style>
     body { background: #070b14; color: #f3f4f6; font-family: system-ui, -apple-system, sans-serif; }
@@ -18,11 +18,40 @@
   <div class="text-center py-20 text-gray-400 font-bold">Connecting to JPL Live Hub...</div>
 </div>
 
+<!-- Wicket Modal -->
+<div id="wicket-modal" class="fixed inset-0 bg-black/75 hidden items-center justify-center p-4 z-50">
+  <div class="glass rounded-2xl p-5 w-full max-w-md space-y-3">
+    <h3 class="text-lg font-black text-red-400">🏏 Wicket — Dismissal Details</h3>
+    <div>
+      <label class="text-xs text-gray-400 font-bold">Who is OUT?</label>
+      <select id="wk-who" class="w-full mt-1 px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm"></select>
+    </div>
+    <div>
+      <label class="text-xs text-gray-400 font-bold">Dismissal Type</label>
+      <select id="wk-type" class="w-full mt-1 px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm">
+        <option value="Bowled">Bowled</option>
+        <option value="Caught">Caught</option>
+        <option value="LBW">LBW</option>
+        <option value="Run Out">Run Out</option>
+        <option value="Stumped">Stumped</option>
+        <option value="Hit Wicket">Hit Wicket</option>
+      </select>
+    </div>
+    <div>
+      <label class="text-xs text-gray-400 font-bold">Next Batter (from Playing XI)</label>
+      <select id="wk-next" class="w-full mt-1 px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm"></select>
+    </div>
+    <div class="flex gap-2 pt-2">
+      <button onclick="confirmWicketModal()" class="btn flex-1 py-2.5 rounded-lg bg-red-600 font-black text-sm">Confirm Wicket</button>
+      <button onclick="closeWicketModal()" class="btn px-4 py-2.5 rounded-lg bg-gray-800 font-bold text-sm">Cancel</button>
+    </div>
+  </div>
+</div>
+
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 
 <script>
-// ===================== FIREBASE CONFIG =====================
 const firebaseConfig = {
   apiKey: "AIzaSyConN8jvoppkIqs4NyJjTGFORoJJ9QZo44",
   authDomain: "jankhali.firebaseapp.com",
@@ -38,7 +67,6 @@ firebase.initializeApp(firebaseConfig);
 const db = firebase.database();
 const scoreRef = db.ref("jpl_score_live_v1");
 
-// ===================== DEFAULT STATE =====================
 function mkSquad(prefix) {
   return Array.from({ length: 11 }, (_, i) => ({
     id: `${prefix}_p${i + 1}_${Math.random().toString(36).slice(2, 6)}`,
@@ -63,21 +91,13 @@ const defaultState = {
     { id: "f2", title: "Match 2", date: "2027-01-11", venue: "Jankhali Ground", teamA: "t3", teamB: "t4", overs: 8, status: "UPCOMING", result: "" }
   ],
   matches: [],
-  playerStats: {}, // keyed by playerId
+  playerStats: {},
   activeMatch: {
-    id: null,
-    fixtureId: null,
-    title: "Match 1",
-    oversLimit: 8,
-    batTeamId: "t1",
-    bowlTeamId: "t2",
-    batXI: [],   // array of playerIds (max 11)
-    bowlXI: [],  // array of playerIds (max 11)
-    innings: 1,
-    target: null,
-    status: "IDLE", // IDLE | LIVE | COMPLETED
-    inn1: { runs: 0, wickets: 0, balls: 0, allOut: false, strikerId: "", nonStrikerId: "", bowlerId: "", batting: [], bowling: [], log: [] },
-    inn2: { runs: 0, wickets: 0, balls: 0, allOut: false, strikerId: "", nonStrikerId: "", bowlerId: "", batting: [], bowling: [], log: [] },
+    id: null, fixtureId: null, title: "Match 1", oversLimit: 8,
+    batTeamId: "t1", bowlTeamId: "t2", batXI: [], bowlXI: [],
+    innings: 1, target: null, status: "IDLE",
+    inn1: { runs: 0, wickets: 0, balls: 0, allOut: false, needNewBowler: false, lastBowlerId: "", strikerId: "", nonStrikerId: "", bowlerId: "", batting: [], bowling: [], thisOver: [], log: [], partnershipRuns: 0, partnershipBalls: 0 },
+    inn2: { runs: 0, wickets: 0, balls: 0, allOut: false, needNewBowler: false, lastBowlerId: "", strikerId: "", nonStrikerId: "", bowlerId: "", batting: [], bowling: [], thisOver: [], log: [], partnershipRuns: 0, partnershipBalls: 0 },
     historyStack: []
   }
 };
@@ -95,18 +115,19 @@ let cloudError = "";
 function normalize(raw) {
   const s = raw || structuredClone(defaultState);
   s.teams = Array.isArray(s.teams) && s.teams.length ? s.teams.map(t => ({
-    ...t,
-    players: Array.isArray(t.players) ? t.players : Object.values(t.players || {})
+    ...t, players: Array.isArray(t.players) ? t.players : Object.values(t.players || {})
   })) : defaultState.teams;
   s.fixtures = Array.isArray(s.fixtures) ? s.fixtures : Object.values(s.fixtures || {});
   s.matches = Array.isArray(s.matches) ? s.matches : Object.values(s.matches || {});
   s.playerStats = s.playerStats && typeof s.playerStats === "object" ? s.playerStats : {};
 
   const fixInn = (inn) => ({
-    runs: 0, wickets: 0, balls: 0, allOut: false, strikerId: "", nonStrikerId: "", bowlerId: "",
+    runs: 0, wickets: 0, balls: 0, allOut: false, needNewBowler: false, lastBowlerId: "",
+    strikerId: "", nonStrikerId: "", bowlerId: "", partnershipRuns: 0, partnershipBalls: 0,
     ...(inn || {}),
     batting: Array.isArray(inn && inn.batting) ? inn.batting : Object.values((inn && inn.batting) || {}),
     bowling: Array.isArray(inn && inn.bowling) ? inn.bowling : Object.values((inn && inn.bowling) || {}),
+    thisOver: Array.isArray(inn && inn.thisOver) ? inn.thisOver : Object.values((inn && inn.thisOver) || {}),
     log: Array.isArray(inn && inn.log) ? inn.log : Object.values((inn && inn.log) || {})
   });
 
@@ -126,8 +147,7 @@ const fallbackTimer = setTimeout(() => { if (!cloudReady) render(); }, 2500);
 
 scoreRef.on("value", (snap) => {
   clearTimeout(fallbackTimer);
-  cloudReady = true;
-  cloudError = "";
+  cloudReady = true; cloudError = "";
   if (!snap.exists()) { scoreRef.set(defaultState); return; }
   state = normalize(snap.val());
   render();
@@ -150,7 +170,6 @@ function getPlayerObj(playerId) {
 function ballsToOvers(balls) { return `${Math.floor(balls / 6)}.${balls % 6}`; }
 function ballsToDecimalOvers(balls) { return balls / 6; }
 
-// ===================== IMAGE COMPRESS =====================
 function compressImage(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -166,33 +185,27 @@ function compressImage(file) {
         canvas.getContext("2d").drawImage(img, 0, 0, w, h);
         resolve(canvas.toDataURL("image/jpeg", 0.72));
       };
-      img.onerror = reject;
-      img.src = e.target.result;
+      img.onerror = reject; img.src = e.target.result;
     };
-    reader.onerror = reject;
-    reader.readAsDataURL(file);
+    reader.onerror = reject; reader.readAsDataURL(file);
   });
 }
 
-// ===================== AUTH =====================
 function loginScorer(e) {
   e.preventDefault();
   const email = document.getElementById("sc-email").value.trim();
   const pass = document.getElementById("sc-pass").value.trim();
-  if (email === state.scorerEmail && pass === state.scorerPass) {
-    isScorer = true; activeTab = "scorer"; render();
-  } else alert("Wrong credentials! (admin@jpl.com / admin123)");
+  if (email === state.scorerEmail && pass === state.scorerPass) { isScorer = true; activeTab = "scorer"; render(); }
+  else alert("Wrong credentials! (admin@jpl.com / admin123)");
 }
 function logoutScorer() { isScorer = false; activeTab = "live"; render(); }
 
-// ===================== SQUAD & PLAYER MANAGEMENT =====================
 function addTeam() {
   const name = document.getElementById("new-team-name").value.trim();
   if (!name) return;
   const id = "t_" + Date.now();
   state.teams.push({ id, name, players: [] });
-  selectedTeamSquadId = id;
-  save();
+  selectedTeamSquadId = id; save();
 }
 
 async function addPlayerToTeam(e) {
@@ -205,18 +218,15 @@ async function addPlayerToTeam(e) {
   const file = document.getElementById("pl-photo-file").files?.[0];
   if (!name) return;
   if (file) photo = await compressImage(file);
-  t.players.push({ id: "p_" + Date.now(), name, role, photo });
-  save();
+  t.players.push({ id: "p_" + Date.now(), name, role, photo }); save();
 }
 
 function deletePlayerFromTeam(teamId, playerId) {
   const t = getTeam(teamId);
   if (!t || !confirm("Remove player from squad?")) return;
-  t.players = t.players.filter(p => p.id !== playerId);
-  save();
+  t.players = t.players.filter(p => p.id !== playerId); save();
 }
 
-// ===================== FIXTURES =====================
 function addFixture(e) {
   e.preventDefault();
   const title = document.getElementById("fx-title").value.trim() || `Match ${state.fixtures.length + 1}`;
@@ -233,24 +243,17 @@ function addFixture(e) {
 function loadFixtureIntoSetup(fxId) {
   const fx = state.fixtures.find(f => f.id === fxId);
   if (!fx) return;
-  activeTab = "scorer";
-  render();
+  activeTab = "scorer"; render();
   setTimeout(() => {
-    const titleEl = document.getElementById("m-title");
-    const batEl = document.getElementById("m-bat");
-    const bowlEl = document.getElementById("m-bowl");
-    const ovEl = document.getElementById("m-overs");
-    const fxEl = document.getElementById("m-fixture");
-    if (fxEl) fxEl.value = fx.id;
-    if (titleEl) titleEl.value = fx.title;
-    if (batEl) batEl.value = fx.teamA;
-    if (bowlEl) bowlEl.value = fx.teamB;
-    if (ovEl) ovEl.value = fx.overs;
+    if (document.getElementById("m-fixture")) document.getElementById("m-fixture").value = fx.id;
+    if (document.getElementById("m-title")) document.getElementById("m-title").value = fx.title;
+    if (document.getElementById("m-bat")) document.getElementById("m-bat").value = fx.teamA;
+    if (document.getElementById("m-bowl")) document.getElementById("m-bowl").value = fx.teamB;
+    if (document.getElementById("m-overs")) document.getElementById("m-overs").value = fx.overs;
     renderXILists();
   }, 50);
 }
 
-// ===================== XI SELECTION & START MATCH =====================
 function getCheckedXI(containerId) {
   const box = document.getElementById(containerId);
   if (!box) return [];
@@ -258,49 +261,31 @@ function getCheckedXI(containerId) {
 }
 
 function renderXILists() {
-  const batId = document.getElementById("m-bat")?.value;
-  const bowlId = document.getElementById("m-bowl")?.value;
-  const batTeam = getTeam(batId);
-  const bowlTeam = getTeam(bowlId);
+  const batTeam = getTeam(document.getElementById("m-bat")?.value);
+  const bowlTeam = getTeam(document.getElementById("m-bowl")?.value);
   const batBox = document.getElementById("xi-bat-box");
   const bowlBox = document.getElementById("xi-bowl-box");
-
   if (batBox && batTeam) {
-    batBox.innerHTML = batTeam.players.map((p, idx) => `
-      <label class="flex items-center gap-2 p-1.5 rounded bg-gray-900 border border-gray-800 text-xs cursor-pointer">
-        <input type="checkbox" value="${p.id}" ${idx < 11 ? 'checked' : ''} onchange="enforceMax11(this, 'xi-bat-box'); syncOpenersFromXI();" />
-        <span class="truncate font-bold">${p.name}</span>
-      </label>
-    `).join("");
+    batBox.innerHTML = batTeam.players.map((p, idx) => `<label class="flex items-center gap-2 p-1.5 rounded bg-gray-900 border border-gray-800 text-xs cursor-pointer"><input type="checkbox" value="${p.id}" ${idx<11?'checked':''} onchange="enforceMax11(this,'xi-bat-box');syncOpenersFromXI();"/><span class="truncate font-bold">${p.name}</span></label>`).join("");
   }
   if (bowlBox && bowlTeam) {
-    bowlBox.innerHTML = bowlTeam.players.map((p, idx) => `
-      <label class="flex items-center gap-2 p-1.5 rounded bg-gray-900 border border-gray-800 text-xs cursor-pointer">
-        <input type="checkbox" value="${p.id}" ${idx < 11 ? 'checked' : ''} onchange="enforceMax11(this, 'xi-bowl-box'); syncOpenersFromXI();" />
-        <span class="truncate font-bold">${p.name}</span>
-      </label>
-    `).join("");
+    bowlBox.innerHTML = bowlTeam.players.map((p, idx) => `<label class="flex items-center gap-2 p-1.5 rounded bg-gray-900 border border-gray-800 text-xs cursor-pointer"><input type="checkbox" value="${p.id}" ${idx<11?'checked':''} onchange="enforceMax11(this,'xi-bowl-box');syncOpenersFromXI();"/><span class="truncate font-bold">${p.name}</span></label>`).join("");
   }
   syncOpenersFromXI();
 }
 
 function enforceMax11(cb, boxId) {
   const checked = [...document.querySelectorAll(`#${boxId} input[type=checkbox]:checked`)];
-  if (checked.length > 11) {
-    cb.checked = false;
-    alert("সর্বোচ্চ ১১ জন প্লেয়ার Playing XI-এ সিলেক্ট করা যাবে!");
-  }
+  if (checked.length > 11) { cb.checked = false; alert("সর্বোচ্চ ১১ জন প্লেয়ার Playing XI-এ সিলেক্ট করা যাবে!"); }
 }
 
 function syncOpenersFromXI() {
   const batIds = getCheckedXI("xi-bat-box");
   const bowlIds = getCheckedXI("xi-bowl-box");
-  const sEl = document.getElementById("m-striker");
-  const nsEl = document.getElementById("m-nonstriker");
-  const bwEl = document.getElementById("m-bowler");
-  if (sEl) sEl.innerHTML = batIds.map(id => `<option value="${id}">${getPlayerObj(id)?.name || id}</option>`).join("");
-  if (nsEl) nsEl.innerHTML = batIds.map((id, i) => `<option value="${id}" ${i===1?'selected':''}>${getPlayerObj(id)?.name || id}</option>`).join("");
-  if (bwEl) bwEl.innerHTML = bowlIds.map(id => `<option value="${id}">${getPlayerObj(id)?.name || id}</option>`).join("");
+  const sEl = document.getElementById("m-striker"), nsEl = document.getElementById("m-nonstriker"), bwEl = document.getElementById("m-bowler");
+  if (sEl) sEl.innerHTML = batIds.map(id => `<option value="${id}">${getPlayerObj(id)?.name||id}</option>`).join("");
+  if (nsEl) nsEl.innerHTML = batIds.map((id,i) => `<option value="${id}" ${i===1?'selected':''}>${getPlayerObj(id)?.name||id}</option>`).join("");
+  if (bwEl) bwEl.innerHTML = bowlIds.map(id => `<option value="${id}">${getPlayerObj(id)?.name||id}</option>`).join("");
 }
 
 function createMatch(e) {
@@ -321,14 +306,14 @@ function createMatch(e) {
   const bw1 = document.getElementById("m-bowler").value || bowlXI[0];
 
   const makeInn = (stId, nsId, bwId) => ({
-    runs: 0, wickets: 0, balls: 0, allOut: false,
+    runs: 0, wickets: 0, balls: 0, allOut: false, needNewBowler: false, lastBowlerId: "",
     strikerId: stId, nonStrikerId: nsId, bowlerId: bwId,
     batting: [
       { playerId: stId, status: "not out", runs: 0, balls: 0, fours: 0, sixes: 0 },
       { playerId: nsId, status: "not out", runs: 0, balls: 0, fours: 0, sixes: 0 }
     ],
     bowling: [{ playerId: bwId, balls: 0, maidens: 0, runs: 0, wickets: 0, overRuns: 0 }],
-    log: []
+    thisOver: [], log: [], partnershipRuns: 0, partnershipBalls: 0
   });
 
   state.activeMatch = {
@@ -338,18 +323,10 @@ function createMatch(e) {
     inn2: makeInn(bowlXI[0], bowlXI[1] || bowlXI[0], batXI[0]),
     historyStack: []
   };
-
-  if (fixtureId) {
-    const fx = state.fixtures.find(f => f.id === fixtureId);
-    if (fx) fx.status = "LIVE";
-  }
-
-  scorecardInnView = 1;
-  activeTab = "live";
-  save();
+  if (fixtureId) { const fx = state.fixtures.find(f => f.id === fixtureId); if (fx) fx.status = "LIVE"; }
+  scorecardInnView = 1; activeTab = "live"; save();
 }
 
-// ===================== LIVE SCORING =====================
 function currentInn() { return state.activeMatch.innings === 1 ? state.activeMatch.inn1 : state.activeMatch.inn2; }
 function currentBatXI() { const m = state.activeMatch; return m.innings === 1 ? m.batXI : m.bowlXI; }
 function currentBowlXI() { const m = state.activeMatch; return m.innings === 1 ? m.bowlXI : m.batXI; }
@@ -370,65 +347,138 @@ function setPlayersActive() {
   const s = document.getElementById("sel-striker").value;
   const ns = document.getElementById("sel-nonstriker").value;
   const bw = document.getElementById("sel-bowler").value;
+  if (inn.needNewBowler && bw === inn.lastBowlerId) {
+    return alert("নিয়ম অনুযায়ী আগের ওভারের বোলার পরের ওভারে বল করতে পারবেন না! নতুন বোলার সিলেক্ট করুন।");
+  }
   if (s) { inn.strikerId = s; ensureBatter(inn, s); }
   if (ns) { inn.nonStrikerId = ns; ensureBatter(inn, ns); }
-  if (bw) { inn.bowlerId = bw; ensureBowler(inn, bw); }
+  if (bw) { inn.bowlerId = bw; ensureBowler(inn, bw); inn.needNewBowler = false; }
   save();
 }
 
-function addBall(type, runs = 0) {
+function pushUndoSnapshot() {
+  const m = state.activeMatch;
+  m.historyStack.push(JSON.stringify({ innings: m.innings, target: m.target, status: m.status, inn1: m.inn1, inn2: m.inn2 }));
+}
+
+function openWicketModal() {
   const m = state.activeMatch;
   if (m.status !== "LIVE") return alert("Active LIVE match নেই!");
   const inn = currentInn();
+  if (inn.needNewBowler) return alert("আগে নতুন Bowler সিলেক্ট করে Set Active চাপুন!");
+
+  const whoSel = document.getElementById("wk-who");
+  const nextSel = document.getElementById("wk-next");
+  whoSel.innerHTML = `
+    <option value="${inn.strikerId}">Striker: ${getPlayerObj(inn.strikerId)?.name || 'Striker'}</option>
+    <option value="${inn.nonStrikerId}">Non-Striker: ${getPlayerObj(inn.nonStrikerId)?.name || 'Non-Striker'}</option>
+  `;
+  const usedIds = new Set(inn.batting.map(b => b.playerId));
+  const remaining = currentBatXI().filter(id => !usedIds.has(id));
+  nextSel.innerHTML = remaining.length
+    ? remaining.map(id => `<option value="${id}">${getPlayerObj(id)?.name || id}</option>`).join("")
+    : `<option value="">All Out (No batter left)</option>`;
+
+  document.getElementById("wicket-modal").classList.remove("hidden");
+  document.getElementById("wicket-modal").classList.add("flex");
+}
+function closeWicketModal() {
+  document.getElementById("wicket-modal").classList.add("hidden");
+  document.getElementById("wicket-modal").classList.remove("flex");
+}
+
+function confirmWicketModal() {
+  const outId = document.getElementById("wk-who").value;
+  const type = document.getElementById("wk-type").value;
+  const nextId = document.getElementById("wk-next").value;
+  closeWicketModal();
+  addBall("W", 0, { outId, dismissalType: type, nextBatterId: nextId });
+}
+
+function addBall(type, runs = 0, wkInfo = null) {
+  const m = state.activeMatch;
+  if (m.status !== "LIVE") return alert("Active LIVE match নেই!");
+  const inn = currentInn();
+  if (inn.needNewBowler) {
+    return alert("৬ বল শেষ! বাধ্যতামূলকভাবে নতুন Bowler সিলেক্ট করে Set Active চাপুন।");
+  }
+
   const maxBalls = m.oversLimit * 6;
+  pushUndoSnapshot();
 
-  m.historyStack.push(JSON.stringify({ innings: m.innings, target: m.target, status: m.status, inn1: m.inn1, inn2: m.inn2 }));
-
-  const batter = ensureBatter(inn, inn.strikerId || currentBatXI()[0]);
+  const striker = ensureBatter(inn, inn.strikerId || currentBatXI()[0]);
   const bowler = ensureBowler(inn, inn.bowlerId || currentBowlXI()[0]);
-  let label = "", endOfOver = false;
+  const bowlerName = getPlayerObj(bowler.playerId)?.name || "Bowler";
+
+  let label = "", legalBall = false;
 
   if (type === "RUN") {
-    inn.runs += runs; inn.balls += 1;
-    batter.runs += runs; batter.balls += 1;
-    if (runs === 4) batter.fours += 1;
-    if (runs === 6) batter.sixes += 1;
+    inn.runs += runs; inn.balls += 1; legalBall = true;
+    inn.partnershipRuns += runs; inn.partnershipBalls += 1;
+    striker.runs += runs; striker.balls += 1;
+    if (runs === 4) striker.fours += 1;
+    if (runs === 6) striker.sixes += 1;
     bowler.runs += runs; bowler.overRuns += runs; bowler.balls += 1;
     label = String(runs);
     if (runs % 2 === 1) [inn.strikerId, inn.nonStrikerId] = [inn.nonStrikerId, inn.strikerId];
-    if (inn.balls % 6 === 0) endOfOver = true;
   } else if (type === "WD") {
-    inn.runs += 1; bowler.runs += 1; bowler.overRuns += 1; label = "WD";
+    inn.runs += 1; inn.partnershipRuns += 1;
+    bowler.runs += 1; bowler.overRuns += 1;
+    label = "WD";
   } else if (type === "NB") {
-    inn.runs += 1 + runs; batter.runs += runs; batter.balls += 1;
-    bowler.runs += 1 + runs; bowler.overRuns += 1 + runs; label = runs ? `NB+${runs}` : "NB";
+    inn.runs += 1 + runs; inn.partnershipRuns += 1 + runs;
+    striker.runs += runs; striker.balls += 1;
+    bowler.runs += 1 + runs; bowler.overRuns += 1 + runs;
+    label = runs ? `NB+${runs}` : "NB";
   } else if (type === "W") {
-    inn.wickets += 1; inn.balls += 1; batter.balls += 1;
-    batter.status = `out (b ${getPlayerObj(bowler.playerId)?.name || 'Bowler'})`;
-    bowler.wickets += 1; bowler.balls += 1; label = "W";
+    const outId = wkInfo?.outId || inn.strikerId;
+    const dType = wkInfo?.dismissalType || "Bowled";
+    const outBatter = ensureBatter(inn, outId);
+    outBatter.balls += 1;
+    outBatter.status = dType === "Run Out" ? `run out` : `${dType.toLowerCase()} (b ${bowlerName})`;
+    if (dType !== "Run Out") bowler.wickets += 1;
+
+    inn.wickets += 1; inn.balls += 1; legalBall = true;
+    bowler.balls += 1;
+    inn.partnershipRuns = 0; inn.partnershipBalls = 0;
+    label = "W";
+
     const xi = currentBatXI();
-    const nextId = xi.find(id => id !== inn.nonStrikerId && !inn.batting.some(x => x.playerId === id && x.status !== "not out"));
-    if (nextId) { inn.strikerId = nextId; ensureBatter(inn, nextId); }
-    if (inn.wickets >= Math.max(1, xi.length - 1)) inn.allOut = true;
-    if (inn.balls % 6 === 0) endOfOver = true;
-  }
-
-  if (endOfOver) {
-    if (bowler.balls % 6 === 0) {
-      if (bowler.overRuns === 0) bowler.maidens += 1;
-      bowler.overRuns = 0;
+    const nextId = wkInfo?.nextBatterId || "";
+    if (nextId) {
+      ensureBatter(inn, nextId);
+      if (outId === inn.strikerId) inn.strikerId = nextId;
+      else inn.nonStrikerId = nextId;
     }
-    [inn.strikerId, inn.nonStrikerId] = [inn.nonStrikerId, inn.strikerId];
+    if (inn.wickets >= Math.max(1, xi.length - 1)) inn.allOut = true;
   }
 
+  inn.thisOver.push(label);
   inn.log.unshift(label);
-  if (inn.log.length > 24) inn.log.pop();
+  if (inn.log.length > 30) inn.log.pop();
 
-  if (m.innings === 1 && (inn.balls >= maxBalls || inn.allOut)) {
+  // Over completion check (6 legal balls)
+  if (legalBall && inn.balls % 6 === 0) {
+    if (bowler.overRuns === 0) bowler.maidens += 1;
+    bowler.overRuns = 0;
+    // Swap strike at end of over
+    [inn.strikerId, inn.nonStrikerId] = [inn.nonStrikerId, inn.strikerId];
+    inn.lastBowlerId = bowler.playerId;
+    inn.thisOver = [];
+
+    if (m.innings === 1 && (inn.balls >= maxBalls || inn.allOut)) {
+      m.innings = 2; m.target = inn.runs + 1; scorecardInnView = 2;
+    } else if (m.innings === 2 && (inn.runs >= m.target || inn.balls >= maxBalls || inn.allOut)) {
+      finishMatch(false); return;
+    } else {
+      inn.needNewBowler = true;
+    }
+  } else if (m.innings === 1 && inn.allOut) {
     m.innings = 2; m.target = inn.runs + 1; scorecardInnView = 2;
-  } else if (m.innings === 2 && (inn.runs >= m.target || inn.balls >= maxBalls || inn.allOut)) {
+  } else if (m.innings === 2 && (inn.runs >= m.target || inn.allOut)) {
     finishMatch(false); return;
   }
+
   save();
 }
 
@@ -445,14 +495,9 @@ function switchInningsManual() {
   if (m.innings === 1) { m.innings = 2; m.target = m.inn1.runs + 1; scorecardInnView = 2; save(); }
 }
 
-// ===================== CAREER STATS AGGREGATION =====================
 function ensureCareerStat(playerId) {
   if (!state.playerStats[playerId]) {
-    state.playerStats[playerId] = {
-      matches: 0, innings: 0, runs: 0, balls: 0, fours: 0, sixes: 0, outs: 0,
-      highestScore: 0, bowlingInn: 0, ballsBowled: 0, runsConceded: 0, wickets: 0,
-      bestBowlingW: 0, bestBowlingR: 9999
-    };
+    state.playerStats[playerId] = { matches: 0, innings: 0, runs: 0, balls: 0, fours: 0, sixes: 0, outs: 0, highestScore: 0, bowlingInn: 0, ballsBowled: 0, runsConceded: 0, wickets: 0, bestBowlingW: 0, bestBowlingR: 9999 };
   }
   return state.playerStats[playerId];
 }
@@ -460,69 +505,41 @@ function ensureCareerStat(playerId) {
 function commitMatchToCareerStats(m, resultText) {
   const allXI = [...new Set([...(m.batXI || []), ...(m.bowlXI || [])])];
   allXI.forEach(pid => { ensureCareerStat(pid).matches += 1; });
-
   const applyInn = (inn) => {
     (inn.batting || []).forEach(b => {
       const st = ensureCareerStat(b.playerId);
-      st.innings += 1;
-      st.runs += Number(b.runs || 0);
-      st.balls += Number(b.balls || 0);
-      st.fours += Number(b.fours || 0);
-      st.sixes += Number(b.sixes || 0);
+      st.innings += 1; st.runs += Number(b.runs || 0); st.balls += Number(b.balls || 0);
+      st.fours += Number(b.fours || 0); st.sixes += Number(b.sixes || 0);
       if (b.status !== "not out") st.outs += 1;
       if (Number(b.runs || 0) > st.highestScore) st.highestScore = Number(b.runs || 0);
     });
     (inn.bowling || []).forEach(bw => {
       const st = ensureCareerStat(bw.playerId);
-      st.bowlingInn += 1;
-      st.ballsBowled += Number(bw.balls || 0);
-      st.runsConceded += Number(bw.runs || 0);
-      st.wickets += Number(bw.wickets || 0);
+      st.bowlingInn += 1; st.ballsBowled += Number(bw.balls || 0); st.runsConceded += Number(bw.runs || 0); st.wickets += Number(bw.wickets || 0);
       const w = Number(bw.wickets || 0), r = Number(bw.runs || 0);
-      if (w > st.bestBowlingW || (w === st.bestBowlingW && r < st.bestBowlingR)) {
-        st.bestBowlingW = w; st.bestBowlingR = r;
-      }
+      if (w > st.bestBowlingW || (w === st.bestBowlingW && r < st.bestBowlingR)) { st.bestBowlingW = w; st.bestBowlingR = r; }
     });
   };
-  applyInn(m.inn1);
-  applyInn(m.inn2);
-
-  if (m.fixtureId) {
-    const fx = state.fixtures.find(f => f.id === m.fixtureId);
-    if (fx) { fx.status = "COMPLETED"; fx.result = resultText; }
-  }
+  applyInn(m.inn1); applyInn(m.inn2);
+  if (m.fixtureId) { const fx = state.fixtures.find(f => f.id === m.fixtureId); if (fx) { fx.status = "COMPLETED"; fx.result = resultText; } }
 }
 
 function finishMatch(manual = true) {
   const m = state.activeMatch;
   if (!m.id) return;
   if (manual && !confirm("Match শেষ করে Career Stats, Rankings ও Points Table আপডেট করবেন?")) return;
-
-  const t1 = m.batTeamId, t2 = m.bowlTeamId;
-  const r1 = m.inn1.runs, r2 = m.inn2.runs;
+  const t1 = m.batTeamId, t2 = m.bowlTeamId, r1 = m.inn1.runs, r2 = m.inn2.runs;
   const o1 = m.inn1.allOut ? m.oversLimit : Math.min(m.oversLimit, ballsToDecimalOvers(m.inn1.balls));
   const o2 = m.inn2.allOut ? m.oversLimit : Math.min(m.oversLimit, ballsToDecimalOvers(m.inn2.balls));
-
   let winnerId = null, resultText = "";
   if (r2 > r1) { winnerId = t2; resultText = `${getTeamName(t2)} won by ${Math.max(1, (m.bowlXI?.length || 11) - 1 - m.inn2.wickets)} wickets`; }
   else if (r1 > r2) { winnerId = t1; resultText = `${getTeamName(t1)} won by ${r1 - r2} runs`; }
   else resultText = "Match Tied";
-
   commitMatchToCareerStats(m, resultText);
-
-  state.matches.unshift({
-    id: m.id, title: m.title, oversLimit: m.oversLimit,
-    teamA: t1, teamB: t2, runsA: r1, oversA: o1 || m.oversLimit,
-    runsB: r2, oversB: o2 || m.oversLimit, winnerId, resultText,
-    date: new Date().toLocaleDateString()
-  });
-
-  m.status = "COMPLETED";
-  activeTab = "points";
-  save();
+  state.matches.unshift({ id: m.id, title: m.title, oversLimit: m.oversLimit, teamA: t1, teamB: t2, runsA: r1, oversA: o1 || m.oversLimit, runsB: r2, oversB: o2 || m.oversLimit, winnerId, resultText, date: new Date().toLocaleDateString() });
+  m.status = "COMPLETED"; activeTab = "points"; save();
 }
 
-// ===================== POINTS TABLE (NRR) =====================
 function computePointsTable() {
   const map = {};
   state.teams.forEach(t => { map[t.id] = { id: t.id, name: t.name, p: 0, w: 0, l: 0, t: 0, pts: 0, rf: 0, of: 0, ra: 0, oa: 0, nrr: 0 }; });
@@ -538,21 +555,14 @@ function computePointsTable() {
     else if (m.winnerId === m.teamB) { b.w += 1; b.pts += 2; a.l += 1; }
     else { a.t += 1; b.t += 1; a.pts += 1; b.pts += 1; }
   });
-  return Object.values(map).map(r => {
-    r.nrr = Number(((r.of ? r.rf / r.of : 0) - (r.oa ? r.ra / r.oa : 0)).toFixed(3));
-    return r;
-  }).sort((x, y) => (y.pts - x.pts) || (y.nrr - x.nrr));
+  return Object.values(map).map(r => { r.nrr = Number(((r.of ? r.rf / r.of : 0) - (r.oa ? r.ra / r.oa : 0)).toFixed(3)); return r; }).sort((x, y) => (y.pts - x.pts) || (y.nrr - x.nrr));
 }
 
 function getAllPlayersWithStats() {
   const list = [];
   state.teams.forEach(t => {
     (t.players || []).forEach(p => {
-      const st = state.playerStats[p.id] || {
-        matches: 0, innings: 0, runs: 0, balls: 0, fours: 0, sixes: 0, outs: 0,
-        highestScore: 0, bowlingInn: 0, ballsBowled: 0, runsConceded: 0, wickets: 0,
-        bestBowlingW: 0, bestBowlingR: 9999
-      };
+      const st = state.playerStats[p.id] || { matches: 0, innings: 0, runs: 0, balls: 0, fours: 0, sixes: 0, outs: 0, highestScore: 0, bowlingInn: 0, ballsBowled: 0, runsConceded: 0, wickets: 0, bestBowlingW: 0, bestBowlingR: 9999 };
       const sr = st.balls > 0 ? (st.runs / st.balls) * 100 : 0;
       const avg = st.outs > 0 ? st.runs / st.outs : st.runs;
       const econ = st.ballsBowled > 0 ? st.runsConceded / (st.ballsBowled / 6) : 0;
@@ -562,7 +572,6 @@ function getAllPlayersWithStats() {
   return list;
 }
 
-// ===================== RENDER HELPERS =====================
 function renderHeader() {
   const tabs = [
     { id: "live", label: "Live Score" },
@@ -577,7 +586,7 @@ function renderHeader() {
     <header class="glass rounded-2xl p-3 sm:p-4 mb-4 flex flex-wrap items-center justify-between gap-3">
       <div>
         <div class="text-lg sm:text-xl font-black text-amber-400">${state.leagueName}</div>
-        <div class="text-xs text-gray-400">${cloudReady ? '<span class="text-emerald-400 font-bold">● LIVE</span>' : '<span class="text-amber-400 font-bold">● SYNCING</span>'} • Public Live Cricket Hub</div>
+        <div class="text-xs text-gray-400">${cloudReady ? '<span class="text-emerald-400 font-bold">● LIVE</span>' : '<span class="text-amber-400 font-bold">● SYNCING</span>'} • 6-Ball Mandatory Bowler Rule</div>
       </div>
       <div class="flex flex-wrap gap-1.5">
         ${tabs.map(t => `<button onclick="activeTab='${t.id}'; render();" class="btn px-3 py-1.5 rounded-lg text-xs font-bold ${activeTab === t.id ? 'bg-amber-500 text-gray-950' : 'bg-gray-800 hover:bg-gray-700'}">${t.label}</button>`).join("")}
@@ -595,23 +604,13 @@ function renderScorecardBlock(inn, label) {
       </div>
       <div class="overflow-x-auto">
         <table class="w-full text-sm text-left">
-          <thead class="text-xs text-gray-400 border-b border-gray-800">
-            <tr><th class="py-2">Batter</th><th>Status</th><th class="text-right">R</th><th class="text-right">B</th><th class="text-right">4s</th><th class="text-right">6s</th><th class="text-right">SR</th></tr>
-          </thead>
+          <thead class="text-xs text-gray-400 border-b border-gray-800"><tr><th class="py-2">Batter</th><th>Status</th><th class="text-right">R</th><th class="text-right">B</th><th class="text-right">4s</th><th class="text-right">6s</th><th class="text-right">SR</th></tr></thead>
           <tbody class="divide-y divide-gray-800">
             ${(inn.batting || []).map(b => {
               const p = getPlayerObj(b.playerId);
               const sr = b.balls > 0 ? ((b.runs / b.balls) * 100).toFixed(1) : "0.0";
               const mark = b.status === "not out" && (b.playerId === inn.strikerId || b.playerId === inn.nonStrikerId);
-              return `<tr>
-                <td class="py-2 font-bold text-white cursor-pointer hover:text-amber-400" onclick="selectedPlayerProfileId='${b.playerId}'; activeTab='players'; render();">${p?.name || b.playerId}${mark ? ' <span class="text-emerald-400">*</span>' : ''}</td>
-                <td class="text-xs ${b.status==='not out'?'text-emerald-400':'text-gray-400'}">${b.status}</td>
-                <td class="text-right font-black">${b.runs}</td>
-                <td class="text-right text-gray-300">${b.balls}</td>
-                <td class="text-right text-gray-400">${b.fours||0}</td>
-                <td class="text-right text-gray-400">${b.sixes||0}</td>
-                <td class="text-right font-mono text-amber-300">${sr}</td>
-              </tr>`;
+              return `<tr><td class="py-2 font-bold text-white cursor-pointer hover:text-amber-400" onclick="selectedPlayerProfileId='${b.playerId}';activeTab='players';render();">${p?.name||b.playerId}${mark?' <span class="text-emerald-400">*</span>':''}</td><td class="text-xs ${b.status==='not out'?'text-emerald-400':'text-gray-400'}">${b.status}</td><td class="text-right font-black">${b.runs}</td><td class="text-right text-gray-300">${b.balls}</td><td class="text-right text-gray-400">${b.fours||0}</td><td class="text-right text-gray-400">${b.sixes||0}</td><td class="text-right font-mono text-amber-300">${sr}</td></tr>`;
             }).join("")}
           </tbody>
         </table>
@@ -619,22 +618,13 @@ function renderScorecardBlock(inn, label) {
       <h3 class="font-black text-blue-400 pt-2">Bowling</h3>
       <div class="overflow-x-auto">
         <table class="w-full text-sm text-left">
-          <thead class="text-xs text-gray-400 border-b border-gray-800">
-            <tr><th class="py-2">Bowler</th><th class="text-right">O</th><th class="text-right">M</th><th class="text-right">R</th><th class="text-right">W</th><th class="text-right">Econ</th></tr>
-          </thead>
+          <thead class="text-xs text-gray-400 border-b border-gray-800"><tr><th class="py-2">Bowler</th><th class="text-right">O</th><th class="text-right">M</th><th class="text-right">R</th><th class="text-right">W</th><th class="text-right">Econ</th></tr></thead>
           <tbody class="divide-y divide-gray-800">
             ${(inn.bowling || []).map(bw => {
               const p = getPlayerObj(bw.playerId);
               const decO = ballsToDecimalOvers(bw.balls);
               const econ = decO > 0 ? (bw.runs / decO).toFixed(2) : "0.00";
-              return `<tr>
-                <td class="py-2 font-bold text-white cursor-pointer hover:text-amber-400" onclick="selectedPlayerProfileId='${bw.playerId}'; activeTab='players'; render();">${p?.name || bw.playerId}${bw.playerId===inn.bowlerId?' <span class="text-amber-400">●</span>':''}</td>
-                <td class="text-right">${ballsToOvers(bw.balls)}</td>
-                <td class="text-right text-gray-400">${bw.maidens||0}</td>
-                <td class="text-right text-gray-300">${bw.runs}</td>
-                <td class="text-right font-black text-emerald-400">${bw.wickets}</td>
-                <td class="text-right font-mono text-amber-300">${econ}</td>
-              </tr>`;
+              return `<tr><td class="py-2 font-bold text-white cursor-pointer hover:text-amber-400" onclick="selectedPlayerProfileId='${bw.playerId}';activeTab='players';render();">${p?.name||bw.playerId}${bw.playerId===inn.bowlerId?' <span class="text-amber-400">●</span>':''}</td><td class="text-right">${ballsToOvers(bw.balls)}</td><td class="text-right text-gray-400">${bw.maidens||0}</td><td class="text-right text-gray-300">${bw.runs}</td><td class="text-right font-black text-emerald-400">${bw.wickets}</td><td class="text-right font-mono text-amber-300">${econ}</td></tr>`;
             }).join("")}
           </tbody>
         </table>
@@ -650,32 +640,39 @@ function renderLive() {
   const batName = getTeamName(m.innings === 1 ? m.batTeamId : m.bowlTeamId);
   const bowlName = getTeamName(m.innings === 1 ? m.bowlTeamId : m.batTeamId);
   const crr = inn.balls > 0 ? (inn.runs / (inn.balls / 6)).toFixed(2) : "0.00";
-  const st = getPlayerObj(inn.strikerId);
-  const ns = getPlayerObj(inn.nonStrikerId);
-  const bw = getPlayerObj(inn.bowlerId);
+  const remBalls = Math.max(0, m.oversLimit * 6 - inn.balls);
+  const rrr = (m.target && remBalls > 0) ? (((m.target - inn.runs) / remBalls) * 6).toFixed(2) : null;
+  const st = getPlayerObj(inn.strikerId), ns = getPlayerObj(inn.nonStrikerId), bw = getPlayerObj(inn.bowlerId);
   const stRow = inn.batting.find(x => x.playerId === inn.strikerId);
   const nsRow = inn.batting.find(x => x.playerId === inn.nonStrikerId);
   const bwRow = inn.bowling.find(x => x.playerId === inn.bowlerId);
+  const bowlLocked = Boolean(inn.needNewBowler);
 
   return `
     <div class="space-y-4">
       ${cloudError ? `<div class="p-3 rounded-xl bg-red-500/20 border border-red-500/40 text-red-300 text-xs">${cloudError}</div>` : ''}
+      ${bowlLocked ? `<div class="p-3.5 rounded-xl bg-amber-500/20 border border-amber-500/60 text-amber-200 text-sm font-black">⚠️ Over Complete (6 balls)! নতুন Bowler সিলেক্ট করে Set Active চাপুন—আগের বোলার (${getPlayerObj(inn.lastBowlerId)?.name||''}) ব্লকড।</div>` : ''}
+
       <div class="glass rounded-2xl p-5 sm:p-6">
         <div class="flex flex-wrap justify-between items-center gap-2 mb-3">
           <span class="px-3 py-1 rounded-full text-xs font-bold ${m.status==='LIVE'?'bg-emerald-500/20 text-emerald-400':'bg-gray-800 text-gray-400'}">${m.status} • ${m.title}</span>
-          <span class="text-xs text-gray-400 font-bold">Inn ${m.innings}/2 • XI: ${batXI.length} vs ${bowlXI.length}</span>
+          <span class="text-xs text-gray-400 font-bold">Inn ${m.innings}/2 • Over ${Math.floor(inn.balls/6)+1} (${inn.balls%6}/6 balls)</span>
         </div>
         ${m.id ? `
           <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4">
             <div>
               <div class="text-sm text-amber-400 font-bold">${batName} <span class="text-gray-500">vs</span> ${bowlName}</div>
               <div class="text-4xl sm:text-6xl font-black text-white mt-1">${inn.runs}/${inn.wickets} <span class="text-lg sm:text-2xl text-gray-400 font-bold">(${ballsToOvers(inn.balls)} ov)</span></div>
-              <div class="text-xs text-gray-400 mt-2">CRR: <strong class="text-emerald-400">${crr}</strong>${m.target ? ` • Target: <strong class="text-amber-400">${m.target}</strong> (Need ${Math.max(0, m.target - inn.runs)})` : ''}</div>
+              <div class="text-xs text-gray-400 mt-2">CRR: <strong class="text-emerald-400">${crr}</strong>${m.target ? ` • Target: <strong class="text-amber-400">${m.target}</strong> (Need ${Math.max(0, m.target - inn.runs)} in ${remBalls} balls)${rrr ? ` • RRR: <strong class="text-blue-400">${rrr}</strong>` : ''}` : ''} • Partnership: <strong class="text-white">${inn.partnershipRuns} (${inn.partnershipBalls})</strong></div>
             </div>
-            <div class="flex flex-wrap gap-1.5">
-              ${(inn.log||[]).map(b => `<span class="w-8 h-8 rounded-lg flex items-center justify-center text-xs font-black ${b==='W'?'bg-red-600':b==='6'?'bg-purple-600':b==='4'?'bg-emerald-600':'bg-gray-800'}">${b}</span>`).join("")}
+            <div class="text-right">
+              <div class="text-[11px] text-gray-400 font-bold mb-1">THIS OVER</div>
+              <div class="flex flex-wrap gap-1.5 justify-end">
+                ${(inn.thisOver||[]).map(b => `<span class="w-8 h-8 rounded-lg flex items-center justify-center text-xs font-black ${b==='W'?'bg-red-600':b==='6'?'bg-purple-600':b==='4'?'bg-emerald-600':'bg-gray-800'}">${b}</span>`).join("") || `<span class="text-xs text-gray-500">New over</span>`}
+              </div>
             </div>
           </div>
+
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3 mt-5 pt-4 border-t border-gray-800 text-sm">
             <div class="bg-gray-950/80 rounded-xl p-3 border border-gray-800">
               <div class="text-xs text-gray-400 font-bold mb-1">BATTING</div>
@@ -684,7 +681,7 @@ function renderLive() {
             </div>
             <div class="bg-gray-950/80 rounded-xl p-3 border border-gray-800">
               <div class="text-xs text-gray-400 font-bold mb-1">BOWLING</div>
-              <div class="flex justify-between"><span>${bw?.name||'—'}</span><span class="font-bold text-amber-400">${bwRow?`${bwRow.wickets}-${bwRow.runs} (${ballsToOvers(bwRow.balls)} ov)`:'0-0 (0.0 ov)'}</span></div>
+              <div class="flex justify-between"><span>${bowlLocked ? 'Select New Bowler' : (bw?.name||'—')}</span><span class="font-bold text-amber-400">${bwRow?`${bwRow.wickets}-${bwRow.runs} (${ballsToOvers(bwRow.balls)} ov)`:'0-0 (0.0 ov)'}</span></div>
             </div>
           </div>
 
@@ -693,19 +690,24 @@ function renderLive() {
               <div class="grid grid-cols-1 sm:grid-cols-4 gap-2">
                 <select id="sel-striker" class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm">${batXI.map(id=>`<option value="${id}" ${id===inn.strikerId?'selected':''}>Striker: ${getPlayerObj(id)?.name||id}</option>`).join("")}</select>
                 <select id="sel-nonstriker" class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm">${batXI.map(id=>`<option value="${id}" ${id===inn.nonStrikerId?'selected':''}>Non-Striker: ${getPlayerObj(id)?.name||id}</option>`).join("")}</select>
-                <select id="sel-bowler" class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm">${bowlXI.map(id=>`<option value="${id}" ${id===inn.bowlerId?'selected':''}>Bowler: ${getPlayerObj(id)?.name||id}</option>`).join("")}</select>
-                <button onclick="setPlayersActive()" class="btn px-3 py-2 rounded-lg bg-blue-600 text-xs font-black">Set Active</button>
+                <select id="sel-bowler" class="px-3 py-2 rounded-lg bg-gray-950 border ${bowlLocked?'border-amber-400':'border-gray-700'} text-sm">
+                  ${bowlXI.map(id => {
+                    const blocked = bowlLocked && id === inn.lastBowlerId;
+                    return `<option value="${id}" ${id===inn.bowlerId && !blocked?'selected':''} ${blocked?'disabled':''}>Bowler: ${getPlayerObj(id)?.name||id}${blocked?' (Last Over)':''}</option>`;
+                  }).join("")}
+                </select>
+                <button onclick="setPlayersActive()" class="btn px-3 py-2 rounded-lg ${bowlLocked?'bg-amber-500 text-gray-950':'bg-blue-600'} text-xs font-black">${bowlLocked?'Confirm Bowler':'Set Active'}</button>
               </div>
               <div class="grid grid-cols-4 sm:grid-cols-9 gap-2">
-                <button onclick="addBall('RUN',0)" class="btn py-2.5 rounded-lg bg-gray-800 font-black">0</button>
-                <button onclick="addBall('RUN',1)" class="btn py-2.5 rounded-lg bg-blue-600 font-black">1</button>
-                <button onclick="addBall('RUN',2)" class="btn py-2.5 rounded-lg bg-blue-600 font-black">2</button>
-                <button onclick="addBall('RUN',3)" class="btn py-2.5 rounded-lg bg-blue-600 font-black">3</button>
-                <button onclick="addBall('RUN',4)" class="btn py-2.5 rounded-lg bg-emerald-600 font-black">4</button>
-                <button onclick="addBall('RUN',6)" class="btn py-2.5 rounded-lg bg-purple-600 font-black">6</button>
-                <button onclick="addBall('WD',0)" class="btn py-2.5 rounded-lg bg-amber-600 font-black text-xs">WD</button>
-                <button onclick="addBall('NB',0)" class="btn py-2.5 rounded-lg bg-amber-700 font-black text-xs">NB</button>
-                <button onclick="addBall('W',0)" class="btn py-2.5 rounded-lg bg-red-600 font-black">W</button>
+                <button onclick="addBall('RUN',0)" ${bowlLocked?'disabled':''} class="btn py-2.5 rounded-lg bg-gray-800 font-black">0</button>
+                <button onclick="addBall('RUN',1)" ${bowlLocked?'disabled':''} class="btn py-2.5 rounded-lg bg-blue-600 font-black">1</button>
+                <button onclick="addBall('RUN',2)" ${bowlLocked?'disabled':''} class="btn py-2.5 rounded-lg bg-blue-600 font-black">2</button>
+                <button onclick="addBall('RUN',3)" ${bowlLocked?'disabled':''} class="btn py-2.5 rounded-lg bg-blue-600 font-black">3</button>
+                <button onclick="addBall('RUN',4)" ${bowlLocked?'disabled':''} class="btn py-2.5 rounded-lg bg-emerald-600 font-black">4</button>
+                <button onclick="addBall('RUN',6)" ${bowlLocked?'disabled':''} class="btn py-2.5 rounded-lg bg-purple-600 font-black">6</button>
+                <button onclick="addBall('WD',0)" ${bowlLocked?'disabled':''} class="btn py-2.5 rounded-lg bg-amber-600 font-black text-xs">WD</button>
+                <button onclick="addBall('NB',0)" ${bowlLocked?'disabled':''} class="btn py-2.5 rounded-lg bg-amber-700 font-black text-xs">NB</button>
+                <button onclick="openWicketModal()" ${bowlLocked?'disabled':''} class="btn py-2.5 rounded-lg bg-red-600 font-black">W</button>
               </div>
               <div class="flex flex-wrap gap-2">
                 <button onclick="undoBall()" class="btn px-3 py-1.5 rounded-lg bg-gray-700 text-xs font-bold">↩ Undo</button>
@@ -723,27 +725,9 @@ function renderLive() {
 function renderFixtures() {
   return `
     <div class="space-y-4">
-      ${isScorer ? `
-        <form onsubmit="addFixture(event)" class="glass rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-6 gap-2">
-          <input id="fx-title" placeholder="Match Title" class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm" />
-          <input id="fx-date" type="date" class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm" />
-          <input id="fx-venue" placeholder="Venue" class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm" />
-          <select id="fx-a" class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm">${state.teams.map(t=>`<option value="${t.id}">${t.name}</option>`).join("")}</select>
-          <select id="fx-b" class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm">${state.teams.map((t,i)=>`<option value="${t.id}" ${i===1?'selected':''}>${t.name}</option>`).join("")}</select>
-          <button type="submit" class="btn px-4 py-2 rounded-lg bg-emerald-600 font-black text-sm">+ Add Fixture</button>
-        </form>
-      ` : ''}
+      ${isScorer ? `<form onsubmit="addFixture(event)" class="glass rounded-2xl p-4 grid grid-cols-1 sm:grid-cols-6 gap-2"><input id="fx-title" placeholder="Match Title" class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm" /><input id="fx-date" type="date" class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm" /><input id="fx-venue" placeholder="Venue" class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm" /><select id="fx-a" class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm">${state.teams.map(t=>`<option value="${t.id}">${t.name}</option>`).join("")}</select><select id="fx-b" class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm">${state.teams.map((t,i)=>`<option value="${t.id}" ${i===1?'selected':''}>${t.name}</option>`).join("")}</select><button type="submit" class="btn px-4 py-2 rounded-lg bg-emerald-600 font-black text-sm">+ Add Fixture</button></form>` : ''}
       <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-        ${state.fixtures.map(f => `
-          <div class="glass rounded-2xl p-4 flex justify-between items-center gap-3">
-            <div>
-              <div class="text-xs text-amber-400 font-bold">${f.title} • ${f.date || 'TBD'} • ${f.venue}</div>
-              <div class="text-lg font-black text-white mt-0.5">${getTeamName(f.teamA)} vs ${getTeamName(f.teamB)}</div>
-              <div class="text-xs text-gray-400 mt-1">Status: <strong class="text-emerald-400">${f.status}</strong> ${f.result ? '• ' + f.result : ''}</div>
-            </div>
-            ${isScorer && f.status !== 'COMPLETED' ? `<button onclick="loadFixtureIntoSetup('${f.id}')" class="btn px-3 py-2 rounded-lg bg-blue-600 text-xs font-bold">Select XI</button>` : ''}
-          </div>
-        `).join("")}
+        ${state.fixtures.map(f => `<div class="glass rounded-2xl p-4 flex justify-between items-center gap-3"><div><div class="text-xs text-amber-400 font-bold">${f.title} • ${f.date||'TBD'} • ${f.venue}</div><div class="text-lg font-black text-white mt-0.5">${getTeamName(f.teamA)} vs ${getTeamName(f.teamB)}</div><div class="text-xs text-gray-400 mt-1">Status: <strong class="text-emerald-400">${f.status}</strong> ${f.result?'• '+f.result:''}</div></div>${isScorer && f.status!=='COMPLETED'?`<button onclick="loadFixtureIntoSetup('${f.id}')" class="btn px-3 py-2 rounded-lg bg-blue-600 text-xs font-bold">Select XI</button>`:''}</div>`).join("")}
       </div>
     </div>`;
 }
@@ -758,132 +742,40 @@ function renderStats() {
     if (cat === "BEST_AVG") return (b.avg - a.avg) || (b.st.runs - a.st.runs);
     return (b.st.runs - a.st.runs) || (b.sr - a.sr);
   });
-
   return `
     <div class="glass rounded-2xl p-4 sm:p-5 space-y-4">
       <div class="flex flex-wrap gap-2 items-center">
-        ${[
-          ["MOST_RUNS", "Most Runs"],
-          ["MOST_WICKETS", "Most Wickets"],
-          ["BEST_INNINGS", "Best Innings"],
-          ["BEST_BOWLING", "Best Bowling"],
-          ["BEST_AVG", "Best Average"]
-        ].map(([k, lbl]) => `<button onclick="statsFilter.category='${k}'; render();" class="btn px-3 py-1.5 rounded-lg text-xs font-black ${cat===k?'bg-amber-500 text-gray-950':'bg-gray-800'}">${lbl}</button>`).join("")}
-        <input placeholder="Search player..." value="${statsFilter.search}" oninput="statsFilter.search=this.value; render();" class="ml-auto px-3 py-1.5 rounded-lg bg-gray-950 border border-gray-700 text-xs" />
+        ${[["MOST_RUNS","Most Runs"],["MOST_WICKETS","Most Wickets"],["BEST_INNINGS","Best Innings"],["BEST_BOWLING","Best Bowling"],["BEST_AVG","Best Average"]].map(([k,lbl])=>`<button onclick="statsFilter.category='${k}';render();" class="btn px-3 py-1.5 rounded-lg text-xs font-black ${cat===k?'bg-amber-500 text-gray-950':'bg-gray-800'}">${lbl}</button>`).join("")}
+        <input placeholder="Search player..." value="${statsFilter.search}" oninput="statsFilter.search=this.value;render();" class="ml-auto px-3 py-1.5 rounded-lg bg-gray-950 border border-gray-700 text-xs" />
       </div>
-      <div class="overflow-x-auto">
-        <table class="w-full text-sm text-left">
-          <thead class="text-xs text-gray-400 border-b border-gray-800">
-            <tr><th class="py-2">#</th><th>Player</th><th>Team</th><th class="text-right">Runs</th><th class="text-right">HS</th><th class="text-right">Avg</th><th class="text-right">SR</th><th class="text-right">Wkts</th><th class="text-right">Best Bowl</th></tr>
-          </thead>
-          <tbody class="divide-y divide-gray-800">
-            ${sorted.slice(0, 20).map((p, i) => `
-              <tr class="cursor-pointer hover:bg-gray-900/60" onclick="selectedPlayerProfileId='${p.id}'; activeTab='players'; render();">
-                <td class="py-2 text-gray-400 font-bold">${i+1}</td>
-                <td class="font-bold text-white flex items-center gap-2 py-2">
-                  <span class="w-7 h-7 rounded-full bg-gray-800 overflow-hidden inline-flex items-center justify-center shrink-0">${p.photo?`<img src="${p.photo}" class="w-full h-full object-cover"/>`:'🏏'}</span>
-                  ${p.name}
-                </td>
-                <td class="text-xs text-gray-400">${p.teamName}</td>
-                <td class="text-right font-black text-emerald-400">${p.st.runs}</td>
-                <td class="text-right text-amber-300">${p.st.highestScore}</td>
-                <td class="text-right">${p.avg.toFixed(1)}</td>
-                <td class="text-right">${p.sr.toFixed(1)}</td>
-                <td class="text-right font-black text-blue-400">${p.st.wickets}</td>
-                <td class="text-right font-mono">${p.st.bestBowlingW}/${p.st.bestBowlingR===9999?0:p.st.bestBowlingR}</td>
-              </tr>
-            `).join("")}
-          </tbody>
-        </table>
-      </div>
+      <div class="overflow-x-auto"><table class="w-full text-sm text-left"><thead class="text-xs text-gray-400 border-b border-gray-800"><tr><th class="py-2">#</th><th>Player</th><th>Team</th><th class="text-right">Runs</th><th class="text-right">HS</th><th class="text-right">Avg</th><th class="text-right">SR</th><th class="text-right">Wkts</th><th class="text-right">Best Bowl</th></tr></thead><tbody class="divide-y divide-gray-800">${sorted.slice(0,20).map((p,i)=>`<tr class="cursor-pointer hover:bg-gray-900/60" onclick="selectedPlayerProfileId='${p.id}';activeTab='players';render();"><td class="py-2 text-gray-400 font-bold">${i+1}</td><td class="font-bold text-white flex items-center gap-2 py-2"><span class="w-7 h-7 rounded-full bg-gray-800 overflow-hidden inline-flex items-center justify-center shrink-0">${p.photo?`<img src="${p.photo}" class="w-full h-full object-cover"/>`:'🏏'}</span>${p.name}</td><td class="text-xs text-gray-400">${p.teamName}</td><td class="text-right font-black text-emerald-400">${p.st.runs}</td><td class="text-right text-amber-300">${p.st.highestScore}</td><td class="text-right">${p.avg.toFixed(1)}</td><td class="text-right">${p.sr.toFixed(1)}</td><td class="text-right font-black text-blue-400">${p.st.wickets}</td><td class="text-right font-mono">${p.st.bestBowlingW}/${p.st.bestBowlingR===9999?0:p.st.bestBowlingR}</td></tr>`).join("")}</tbody></table></div>
     </div>`;
 }
 
 function renderPlayersProfiles() {
   const all = getAllPlayersWithStats();
   const profile = all.find(p => p.id === selectedPlayerProfileId) || all[0];
-
   return `
     <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
       <div class="glass rounded-2xl p-4 space-y-3">
-        <div class="flex gap-1.5 flex-wrap">
-          ${state.teams.map(t => `<button onclick="selectedTeamSquadId='${t.id}'; render();" class="btn px-2.5 py-1 rounded text-xs font-bold ${selectedTeamSquadId===t.id?'bg-amber-500 text-gray-950':'bg-gray-800'}">${t.name}</button>`).join("")}
-        </div>
-        <div class="space-y-1.5 max-h-[480px] overflow-y-auto">
-          ${all.filter(p => p.teamId === selectedTeamSquadId).map(p => `
-            <button onclick="selectedPlayerProfileId='${p.id}'; render();" class="w-full text-left p-2 rounded-lg flex items-center gap-2.5 ${profile?.id===p.id?'bg-blue-600/30 border border-blue-500':'bg-gray-950 border border-gray-800'}">
-              <span class="w-9 h-9 rounded-full bg-gray-800 overflow-hidden flex items-center justify-center shrink-0">${p.photo?`<img src="${p.photo}" class="w-full h-full object-cover"/>`:'🏏'}</span>
-              <div><div class="font-bold text-sm text-white">${p.name}</div><div class="text-[11px] text-gray-400">${p.role} • ${p.st.runs}R • ${p.st.wickets}W</div></div>
-            </button>
-          `).join("")}
-        </div>
+        <div class="flex gap-1.5 flex-wrap">${state.teams.map(t=>`<button onclick="selectedTeamSquadId='${t.id}';render();" class="btn px-2.5 py-1 rounded text-xs font-bold ${selectedTeamSquadId===t.id?'bg-amber-500 text-gray-950':'bg-gray-800'}">${t.name}</button>`).join("")}</div>
+        <div class="space-y-1.5 max-h-[480px] overflow-y-auto">${all.filter(p=>p.teamId===selectedTeamSquadId).map(p=>`<button onclick="selectedPlayerProfileId='${p.id}';render();" class="w-full text-left p-2 rounded-lg flex items-center gap-2.5 ${profile?.id===p.id?'bg-blue-600/30 border border-blue-500':'bg-gray-950 border border-gray-800'}"><span class="w-9 h-9 rounded-full bg-gray-800 overflow-hidden flex items-center justify-center shrink-0">${p.photo?`<img src="${p.photo}" class="w-full h-full object-cover"/>`:'🏏'}</span><div><div class="font-bold text-sm text-white">${p.name}</div><div class="text-[11px] text-gray-400">${p.role} • ${p.st.runs}R • ${p.st.wickets}W</div></div></button>`).join("")}</div>
       </div>
-
       <div class="lg:col-span-2 glass rounded-2xl p-6">
-        ${profile ? `
-          <div class="flex flex-col sm:flex-row items-center gap-5 pb-5 border-b border-gray-800">
-            <div class="w-28 h-28 rounded-2xl bg-gray-900 border border-gray-700 overflow-hidden flex items-center justify-center shrink-0">
-              ${profile.photo ? `<img src="${profile.photo}" class="w-full h-full object-cover"/>` : `<span class="text-4xl">🏏</span>`}
-            </div>
-            <div class="text-center sm:text-left">
-              <div class="text-xs uppercase text-amber-400 font-bold">${profile.teamName} • ${profile.role}</div>
-              <h2 class="text-3xl font-black text-white">${profile.name}</h2>
-              <div class="text-xs text-gray-400 mt-1">Matches: <strong>${profile.st.matches}</strong> • Innings: <strong>${profile.st.innings}</strong></div>
-            </div>
-          </div>
-          <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5">
-            <div class="p-3 rounded-xl bg-gray-950 border border-gray-800"><div class="text-xs text-gray-400">Runs</div><div class="text-2xl font-black text-emerald-400">${profile.st.runs}</div></div>
-            <div class="p-3 rounded-xl bg-gray-950 border border-gray-800"><div class="text-xs text-gray-400">Highest</div><div class="text-2xl font-black text-amber-400">${profile.st.highestScore}</div></div>
-            <div class="p-3 rounded-xl bg-gray-950 border border-gray-800"><div class="text-xs text-gray-400">Average</div><div class="text-2xl font-black">${profile.avg.toFixed(2)}</div></div>
-            <div class="p-3 rounded-xl bg-gray-950 border border-gray-800"><div class="text-xs text-gray-400">Strike Rate</div><div class="text-2xl font-black text-blue-400">${profile.sr.toFixed(1)}</div></div>
-            <div class="p-3 rounded-xl bg-gray-950 border border-gray-800"><div class="text-xs text-gray-400">Wickets</div><div class="text-2xl font-black text-purple-400">${profile.st.wickets}</div></div>
-            <div class="p-3 rounded-xl bg-gray-950 border border-gray-800"><div class="text-xs text-gray-400">Best Bowling</div><div class="text-2xl font-black">${profile.st.bestBowlingW}/${profile.st.bestBowlingR===9999?0:profile.st.bestBowlingR}</div></div>
-            <div class="p-3 rounded-xl bg-gray-950 border border-gray-800"><div class="text-xs text-gray-400">Economy</div><div class="text-2xl font-black">${profile.econ.toFixed(2)}</div></div>
-            <div class="p-3 rounded-xl bg-gray-950 border border-gray-800"><div class="text-xs text-gray-400">4s / 6s</div><div class="text-2xl font-black">${profile.st.fours} / ${profile.st.sixes}</div></div>
-          </div>
-        ` : ''}
+        ${profile ? `<div class="flex flex-col sm:flex-row items-center gap-5 pb-5 border-b border-gray-800"><div class="w-28 h-28 rounded-2xl bg-gray-900 border border-gray-700 overflow-hidden flex items-center justify-center shrink-0">${profile.photo?`<img src="${profile.photo}" class="w-full h-full object-cover"/>`:`<span class="text-4xl">🏏</span>`}</div><div class="text-center sm:text-left"><div class="text-xs uppercase text-amber-400 font-bold">${profile.teamName} • ${profile.role}</div><h2 class="text-3xl font-black text-white">${profile.name}</h2><div class="text-xs text-gray-400 mt-1">Matches: <strong>${profile.st.matches}</strong> • Innings: <strong>${profile.st.innings}</strong></div></div></div><div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-5"><div class="p-3 rounded-xl bg-gray-950 border border-gray-800"><div class="text-xs text-gray-400">Runs</div><div class="text-2xl font-black text-emerald-400">${profile.st.runs}</div></div><div class="p-3 rounded-xl bg-gray-950 border border-gray-800"><div class="text-xs text-gray-400">Highest</div><div class="text-2xl font-black text-amber-400">${profile.st.highestScore}</div></div><div class="p-3 rounded-xl bg-gray-950 border border-gray-800"><div class="text-xs text-gray-400">Average</div><div class="text-2xl font-black">${profile.avg.toFixed(2)}</div></div><div class="p-3 rounded-xl bg-gray-950 border border-gray-800"><div class="text-xs text-gray-400">Strike Rate</div><div class="text-2xl font-black text-blue-400">${profile.sr.toFixed(1)}</div></div><div class="p-3 rounded-xl bg-gray-950 border border-gray-800"><div class="text-xs text-gray-400">Wickets</div><div class="text-2xl font-black text-purple-400">${profile.st.wickets}</div></div><div class="p-3 rounded-xl bg-gray-950 border border-gray-800"><div class="text-xs text-gray-400">Best Bowling</div><div class="text-2xl font-black">${profile.st.bestBowlingW}/${profile.st.bestBowlingR===9999?0:profile.st.bestBowlingR}</div></div><div class="p-3 rounded-xl bg-gray-950 border border-gray-800"><div class="text-xs text-gray-400">Economy</div><div class="text-2xl font-black">${profile.econ.toFixed(2)}</div></div><div class="p-3 rounded-xl bg-gray-950 border border-gray-800"><div class="text-xs text-gray-400">4s / 6s</div><div class="text-2xl font-black">${profile.st.fours} / ${profile.st.sixes}</div></div></div>` : ''}
       </div>
     </div>`;
 }
 
 function renderPoints() {
   const rows = computePointsTable();
-  return `
-    <div class="glass rounded-2xl p-4 sm:p-5">
-      <div class="flex justify-between items-center mb-3">
-        <h2 class="text-lg font-black text-amber-400">JPL Points Table (NRR)</h2>
-        <span class="text-xs text-gray-400">Win = 2 • Tie/NR = 1</span>
-      </div>
-      <div class="overflow-x-auto">
-        <table class="w-full text-sm text-left">
-          <thead class="text-xs text-gray-400 border-b border-gray-800">
-            <tr><th class="py-2">#</th><th>Team</th><th>P</th><th>W</th><th>L</th><th>T</th><th class="text-right">NRR</th><th class="text-right">Pts</th></tr>
-          </thead>
-          <tbody class="divide-y divide-gray-800">
-            ${rows.map((r, i) => `<tr><td class="py-2.5 text-gray-400 font-bold">${i+1}</td><td class="font-black text-white">${r.name}</td><td>${r.p}</td><td class="text-emerald-400 font-bold">${r.w}</td><td class="text-red-400">${r.l}</td><td>${r.t}</td><td class="text-right font-mono ${r.nrr>=0?'text-emerald-400':'text-red-400'}">${r.nrr>=0?'+':''}${r.nrr.toFixed(3)}</td><td class="text-right font-black text-amber-400">${r.pts}</td></tr>`).join("")}
-          </tbody>
-        </table>
-      </div>
-    </div>`;
+  return `<div class="glass rounded-2xl p-4 sm:p-5"><div class="flex justify-between items-center mb-3"><h2 class="text-lg font-black text-amber-400">JPL Points Table (NRR)</h2><span class="text-xs text-gray-400">Win = 2 • Tie/NR = 1</span></div><div class="overflow-x-auto"><table class="w-full text-sm text-left"><thead class="text-xs text-gray-400 border-b border-gray-800"><tr><th class="py-2">#</th><th>Team</th><th>P</th><th>W</th><th>L</th><th>T</th><th class="text-right">NRR</th><th class="text-right">Pts</th></tr></thead><tbody class="divide-y divide-gray-800">${rows.map((r,i)=>`<tr><td class="py-2.5 text-gray-400 font-bold">${i+1}</td><td class="font-black text-white">${r.name}</td><td>${r.p}</td><td class="text-emerald-400 font-bold">${r.w}</td><td class="text-red-400">${r.l}</td><td>${r.t}</td><td class="text-right font-mono ${r.nrr>=0?'text-emerald-400':'text-red-400'}">${r.nrr>=0?'+':''}${r.nrr.toFixed(3)}</td><td class="text-right font-black text-amber-400">${r.pts}</td></tr>`).join("")}</tbody></table></div></div>`;
 }
 
 function renderScorerSetup() {
-  if (!isScorer) {
-    return `
-      <div class="glass rounded-2xl p-6 max-w-md mx-auto">
-        <h2 class="text-xl font-black text-white mb-4">Scorer / Admin Login</h2>
-        <form onsubmit="loginScorer(event)" class="space-y-3">
-          <input id="sc-email" type="email" placeholder="admin@jpl.com" required class="w-full px-3 py-2.5 rounded-lg bg-gray-950 border border-gray-700 text-sm" />
-          <input id="sc-pass" type="password" placeholder="admin123" required class="w-full px-3 py-2.5 rounded-lg bg-gray-950 border border-gray-700 text-sm" />
-          <button type="submit" class="btn w-full py-2.5 rounded-lg bg-blue-600 font-bold text-sm">Login</button>
-        </form>
-      </div>`;
-  }
-
+  if (!isScorer) return `<div class="glass rounded-2xl p-6 max-w-md mx-auto"><h2 class="text-xl font-black text-white mb-4">Scorer / Admin Login</h2><form onsubmit="loginScorer(event)" class="space-y-3"><input id="sc-email" type="email" placeholder="admin@jpl.com" required class="w-full px-3 py-2.5 rounded-lg bg-gray-950 border border-gray-700 text-sm" /><input id="sc-pass" type="password" placeholder="admin123" required class="w-full px-3 py-2.5 rounded-lg bg-gray-950 border border-gray-700 text-sm" /><button type="submit" class="btn w-full py-2.5 rounded-lg bg-blue-600 font-bold text-sm">Login</button></form></div>`;
   const squadTeam = getTeam(selectedTeamSquadId) || state.teams[0];
-  const initBat = state.teams[0];
-  const initBowl = state.teams[1] || state.teams[0];
-
+  const initBat = state.teams[0], initBowl = state.teams[1] || state.teams[0];
   return `
     <div class="space-y-4">
       <div class="glass rounded-2xl p-5 space-y-4">
@@ -897,18 +789,8 @@ function renderScorerSetup() {
             <input id="m-overs" type="number" value="8" min="1" max="50" class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm" />
           </div>
           <div class="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div class="bg-gray-950 p-3 rounded-xl border border-gray-800">
-              <div class="text-xs font-bold text-emerald-400 mb-2">Batting Playing XI</div>
-              <div id="xi-bat-box" class="grid grid-cols-2 gap-1.5">
-                ${(initBat?.players||[]).map((p,i)=>`<label class="flex items-center gap-2 p-1.5 rounded bg-gray-900 border border-gray-800 text-xs cursor-pointer"><input type="checkbox" value="${p.id}" ${i<11?'checked':''} onchange="enforceMax11(this,'xi-bat-box');syncOpenersFromXI();"/><span class="truncate font-bold">${p.name}</span></label>`).join("")}
-              </div>
-            </div>
-            <div class="bg-gray-950 p-3 rounded-xl border border-gray-800">
-              <div class="text-xs font-bold text-blue-400 mb-2">Bowling Playing XI</div>
-              <div id="xi-bowl-box" class="grid grid-cols-2 gap-1.5">
-                ${(initBowl?.players||[]).map((p,i)=>`<label class="flex items-center gap-2 p-1.5 rounded bg-gray-900 border border-gray-800 text-xs cursor-pointer"><input type="checkbox" value="${p.id}" ${i<11?'checked':''} onchange="enforceMax11(this,'xi-bowl-box');syncOpenersFromXI();"/><span class="truncate font-bold">${p.name}</span></label>`).join("")}
-              </div>
-            </div>
+            <div class="bg-gray-950 p-3 rounded-xl border border-gray-800"><div class="text-xs font-bold text-emerald-400 mb-2">Batting Playing XI</div><div id="xi-bat-box" class="grid grid-cols-2 gap-1.5">${(initBat?.players||[]).map((p,i)=>`<label class="flex items-center gap-2 p-1.5 rounded bg-gray-900 border border-gray-800 text-xs cursor-pointer"><input type="checkbox" value="${p.id}" ${i<11?'checked':''} onchange="enforceMax11(this,'xi-bat-box');syncOpenersFromXI();"/><span class="truncate font-bold">${p.name}</span></label>`).join("")}</div></div>
+            <div class="bg-gray-950 p-3 rounded-xl border border-gray-800"><div class="text-xs font-bold text-blue-400 mb-2">Bowling Playing XI</div><div id="xi-bowl-box" class="grid grid-cols-2 gap-1.5">${(initBowl?.players||[]).map((p,i)=>`<label class="flex items-center gap-2 p-1.5 rounded bg-gray-900 border border-gray-800 text-xs cursor-pointer"><input type="checkbox" value="${p.id}" ${i<11?'checked':''} onchange="enforceMax11(this,'xi-bowl-box');syncOpenersFromXI();"/><span class="truncate font-bold">${p.name}</span></label>`).join("")}</div></div>
           </div>
           <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
             <select id="m-striker" class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm">${(initBat?.players||[]).slice(0,11).map(p=>`<option value="${p.id}">${p.name}</option>`).join("")}</select>
@@ -918,34 +800,13 @@ function renderScorerSetup() {
           <button type="submit" class="btn px-5 py-2.5 rounded-lg bg-emerald-600 font-black text-sm">▶ Start Match with Selected XI</button>
         </form>
       </div>
-
       <div class="glass rounded-2xl p-5 space-y-3">
         <div class="flex flex-wrap gap-2 items-center justify-between">
           <h2 class="text-lg font-black text-amber-400">2. Squad & Player Photo Manager</h2>
-          <div class="flex gap-1.5 flex-wrap">
-            ${state.teams.map(t=>`<button onclick="selectedTeamSquadId='${t.id}'; render();" class="btn px-3 py-1 rounded text-xs font-bold ${selectedTeamSquadId===t.id?'bg-amber-500 text-gray-950':'bg-gray-800'}">${t.name}</button>`).join("")}
-            <input id="new-team-name" placeholder="New team..." class="px-2.5 py-1 rounded bg-gray-950 border border-gray-700 text-xs" />
-            <button onclick="addTeam()" class="btn px-3 py-1 rounded bg-blue-600 text-xs font-bold">+ Team</button>
-          </div>
+          <div class="flex gap-1.5 flex-wrap">${state.teams.map(t=>`<button onclick="selectedTeamSquadId='${t.id}';render();" class="btn px-3 py-1 rounded text-xs font-bold ${selectedTeamSquadId===t.id?'bg-amber-500 text-gray-950':'bg-gray-800'}">${t.name}</button>`).join("")}<input id="new-team-name" placeholder="New team..." class="px-2.5 py-1 rounded bg-gray-950 border border-gray-700 text-xs" /><button onclick="addTeam()" class="btn px-3 py-1 rounded bg-blue-600 text-xs font-bold">+ Team</button></div>
         </div>
-        <form onsubmit="addPlayerToTeam(event)" class="grid grid-cols-1 sm:grid-cols-5 gap-2">
-          <input id="pl-name" placeholder="Player Name" required class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm" />
-          <select id="pl-role" class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm"><option>Batter</option><option>Bowler</option><option>All-rounder</option></select>
-          <input id="pl-photo-file" type="file" accept="image/*" class="px-2 py-1.5 rounded-lg bg-gray-950 border border-gray-700 text-xs" />
-          <input id="pl-photo-url" placeholder="Or Photo URL" class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm" />
-          <button type="submit" class="btn px-4 py-2 rounded-lg bg-amber-500 text-gray-950 font-black text-sm">+ Add Player</button>
-        </form>
-        <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2">
-          ${(squadTeam?.players||[]).map(p => `
-            <div class="p-2 rounded-xl bg-gray-950 border border-gray-800 flex items-center justify-between gap-2">
-              <div class="flex items-center gap-2 min-w-0">
-                <span class="w-8 h-8 rounded-full bg-gray-800 overflow-hidden flex items-center justify-center shrink-0">${p.photo?`<img src="${p.photo}" class="w-full h-full object-cover"/>`:'🏏'}</span>
-                <div class="truncate"><div class="text-xs font-bold truncate">${p.name}</div><div class="text-[10px] text-gray-500">${p.role}</div></div>
-              </div>
-              <button onclick="deletePlayerFromTeam('${squadTeam.id}','${p.id}')" class="text-red-400 text-xs font-bold">✕</button>
-            </div>
-          `).join("")}
-        </div>
+        <form onsubmit="addPlayerToTeam(event)" class="grid grid-cols-1 sm:grid-cols-5 gap-2"><input id="pl-name" placeholder="Player Name" required class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm" /><select id="pl-role" class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm"><option>Batter</option><option>Bowler</option><option>All-rounder</option></select><input id="pl-photo-file" type="file" accept="image/*" class="px-2 py-1.5 rounded-lg bg-gray-950 border border-gray-700 text-xs" /><input id="pl-photo-url" placeholder="Or Photo URL" class="px-3 py-2 rounded-lg bg-gray-950 border border-gray-700 text-sm" /><button type="submit" class="btn px-4 py-2 rounded-lg bg-amber-500 text-gray-950 font-black text-sm">+ Add Player</button></form>
+        <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2">${(squadTeam?.players||[]).map(p=>`<div class="p-2 rounded-xl bg-gray-950 border border-gray-800 flex items-center justify-between gap-2"><div class="flex items-center gap-2 min-w-0"><span class="w-8 h-8 rounded-full bg-gray-800 overflow-hidden flex items-center justify-center shrink-0">${p.photo?`<img src="${p.photo}" class="w-full h-full object-cover"/>`:'🏏'}</span><div class="truncate"><div class="text-xs font-bold truncate">${p.name}</div><div class="text-[10px] text-gray-500">${p.role}</div></div></div><button onclick="deletePlayerFromTeam('${squadTeam.id}','${p.id}')" class="text-red-400 text-xs font-bold">✕</button></div>`).join("")}</div>
       </div>
     </div>`;
 }
@@ -966,3 +827,4 @@ function render() {
 </script>
 </body>
 </html>
+এবার কোনো ওভার শেষ হলে Confirm Bowler না করা পর্যন্ত বল বা উইকেটের বাটন কাজ করবে না, আর W চাপলে কে আউট (Striker বা Non-Striker), কীভাবে আউট, এবং পরের ব্যাটার কে হবে—সব পরিষ্কারভাবে সেট করা যাবে।
